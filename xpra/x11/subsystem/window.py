@@ -1,3 +1,4 @@
+# Modified by hanger-source on 2026-12-23 for Linux App on HL.
 # This file is part of Xpra.
 # Copyright (C) 2010 Antoine Martin <antoine@xpra.org>
 # Xpra is released under the terms of the GNU GPL v2, or, at your option, any
@@ -369,6 +370,15 @@ class SeamlessWindowServer(WindowServer):
         geomlog("XpraServer._window_resized_signaled(%s,%s) geometry=%s, desktop manager geometry=%s",
                 window, args, (x, y, nw, nh), geom)
         window.set_property("client-geometry", (x, y, nw, nh))
+        # A client move has already set client-geometry before this signal.
+        # Forward application-driven position changes without restarting
+        # the resize debounce or forcing a full-window pixel refresh.
+        if (geom and geom[2:4] == (nw, nh) and geom[:2] != (x, y)
+                and window.get_property("shown")):
+            geomlog("application moved %#x to %i,%i", wid, x, y)
+            for ss in self.window_sources():
+                ss.move_resize_window(wid, window, x, y, nw, nh)
+            return
         if timer := self.snc_timers.pop(wid, 0):
             self.source_remove(timer)
         if not window.get_property("shown"):
@@ -999,7 +1009,8 @@ class SeamlessWindowServer(WindowServer):
             if ocg != ncg:
                 self.window_movers[wid] = ss.uuid, monotonic()
                 self.repaint_root_overlay()
-                damage = True
+                # Moving the corral does not change its backing pixels.
+                damage |= ocg[2:4] != ncg[2:4]
                 if len(ncg) == 4:
                     nx, ny, nw, nh = ncg
                     resized = ocg[2:4] != ncg[2:4]

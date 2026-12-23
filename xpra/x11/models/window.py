@@ -1,3 +1,4 @@
+# Modified by hanger-source on 2026-12-23 for Linux App on HL.
 # This file is part of Xpra.
 # Copyright (C) 2008 Nathaniel Smith <njs@pobox.com>
 # Copyright (C) 2011 Antoine Martin <antoine@xpra.org>
@@ -914,8 +915,15 @@ class WindowModel(BaseWindowModel):
         # gets no-op updated -- some apps like FSF Emacs 21 like to update
         # their properties every time they see a ConfigureNotify, and this
         # reduces the chance for us to get caught in loops:
+        previous = self.get_property("size-constraints")
         if self._updateprop("size-constraints", hints):
             metalog("updated: size-hints=%s", hints)
+            # Qt changes gravity before its ConfigureRequest. Publish that
+            # hint, but do not send a synthetic ConfigureNotify with the old
+            # dimensions while the new request is still in the X11 queue.
+            if self._setup_done and previous is not None:
+                if dict(previous, gravity=None) == dict(hints, gravity=None):
+                    return
             self._update_client_geometry()
 
     def _handle_net_wm_icon_change(self) -> None:
