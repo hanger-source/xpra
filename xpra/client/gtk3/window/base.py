@@ -1667,6 +1667,16 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
     def update_configure_geometry(self, source: str,
                                   geometry: tuple[int, int, int, int] | None = None) -> None:
         if geometry is None:
+            if OSX:
+                # A top-level configure can see new GDK bounds in points
+                # while GTK still reports the previous content allocation.
+                # Wait for the drawing area's explicit configure geometry
+                # instead of reflecting the old size back to the server.
+                native = self.get_window()
+                allocated = self.get_allocated_width(), self.get_allocated_height()
+                if native and allocated != (native.get_width(), native.get_height()):
+                    geomlog("waiting for GTK allocation after resize of %#x", self.wid)
+                    return
             geometry = self.get_drawing_area_geometry()
         x, y, w, h = geometry
         w = max(1, w)
