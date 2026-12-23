@@ -1,3 +1,4 @@
+# Modified by hanger-source on 2026-12-23 for Linux App on HL.
 # This file is part of Xpra.
 # Copyright (C) 2012 Antoine Martin <antoine@xpra.org>
 # Xpra is released under the terms of the GNU GPL v2, or, at your option, any
@@ -206,25 +207,26 @@ class OSXClipboardProxy(ClipboardProxyCore):
         self.target_data: ClipboardData = {}
         super().__init__(selection)
         self.update_change_count()
-        # setup clipboard counter watcher:
-        w = get_ui_watcher()
-        w.add_alive_callback(self.timer_clipboard_check)
+        # Observe AppKit and emit/clear tokens on the same GLib thread.
+        # The UI watchdog runs in a worker: its idle_add(remove_block) can
+        # run before the worker stores the source ID, blocking all later copies.
+        self.change_timer = GLib.timeout_add(80, self.timer_clipboard_check)
 
     def cleanup(self) -> None:
+        if self.change_timer:
+            GLib.source_remove(self.change_timer)
+            self.change_timer = 0
         super().cleanup()
-        w = get_ui_watcher()
-        if w:
-            try:
-                w.remove_alive_callback(self.timer_clipboard_check)
-            except (KeyError, ValueError):
-                pass
 
-    def timer_clipboard_check(self) -> None:
+    def timer_clipboard_check(self) -> bool:
+        if self._block_owner_change:
+            return True
         c = self.change_count
         self.update_change_count()
         log("timer_clipboard_check() was %s, now %s (have token: %s)", c, self.change_count, self._have_token)
         if c != self.change_count:
             self.local_clipboard_changed()
+        return True
 
     def update_change_count(self) -> None:
         if p := self.pasteboard:

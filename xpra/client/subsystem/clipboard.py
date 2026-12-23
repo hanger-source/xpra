@@ -1,3 +1,4 @@
+# Modified by hanger-source on 2026-12-23 for Linux App on HL.
 # This file is part of Xpra.
 # Copyright (C) 2010 Antoine Martin <antoine@xpra.org>
 # Copyright (C) 2008 Nathaniel Smith <njs@pobox.com>
@@ -257,6 +258,10 @@ class ClipboardClient(StubClientSubsystem):
         # (could have been translated, or limited if the client only has one, etc.)
         self.send_clipboard_selections(ch.get_remote_selections())
         ch.send_all_tokens()
+        if (self.client_clipboard_direction == self.server_clipboard_direction == "both"
+                and ch.get_remote_selections() == ["CLIPBOARD"]
+                and "CLIPBOARD" in self.server_clipboard_want_targets):
+            log.info("CLIPBOARD bidirectional sync started")
         # ui may want to know this is now set:
         self.emit("clipboard-toggled")
 
