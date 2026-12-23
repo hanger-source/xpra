@@ -1,3 +1,4 @@
+# Modified by hanger-source on 2026-12-23 for Linux App on HL.
 #!/usr/bin/env python3
 # This file is part of Xpra.
 # Copyright (C) 2011 Antoine Martin <antoine@xpra.org>
@@ -5,6 +6,7 @@
 # later version. See the file COPYING for details.
 
 import ctypes
+import objc
 from weakref import WeakValueDictionary
 from typing import Any
 from collections.abc import Callable, Sequence
@@ -541,17 +543,26 @@ def get_nsview(window) -> int:
 
 
 def add_window_hooks(window) -> None:
-    if WHEEL:
-        nsview = get_nsview(window)
-        if nsview:
-            VIEW_TO_WINDOW[nsview] = window
+    nsview = get_nsview(window)
+    if not nsview:
+        return
+    VIEW_TO_WINDOW[nsview] = window
+    # A frameless GTK window on macOS may lack the native resize flag.
+    # Never make an override-redirect popup or fixed-size dialog resizable.
+    if window.is_OR() or window.get_decorated() or not window.get_resizable():
+        return
+    hints = window.size_constraints
+    maximum = hints.intpair("maximum-size", (0, 0))
+    if maximum != (0, 0) and maximum == hints.intpair("minimum-size", (0, 0)):
+        return
+    native = objc.objc_object(c_void_p=nsview).window()
+    if native and not native.styleMask() & Quartz.NSResizableWindowMask:
+        native.setStyleMask_(native.styleMask() | Quartz.NSResizableWindowMask)
 
 
 def remove_window_hooks(window) -> None:
-    if WHEEL:
-        nsview = get_nsview(window)
-        if nsview:
-            VIEW_TO_WINDOW.pop(nsview, None)
+    if nsview := get_nsview(window):
+        VIEW_TO_WINDOW.pop(nsview, None)
 
 
 def get_CG_imagewrapper(rect=None):

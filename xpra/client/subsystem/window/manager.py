@@ -1,3 +1,4 @@
+# Modified by hanger-source on 2026-12-23 for Linux App on HL.
 # This file is part of Xpra.
 # Copyright (C) 2011 Serviware (Arthur Huillet, <ahuillet@serviware.com>)
 # Copyright (C) 2010 Antoine Martin <antoine@xpra.org>
@@ -495,11 +496,27 @@ class WindowManagerClient(StubClientSubsystem):
             window.unfreeze()
 
     def deiconify_windows(self) -> None:
-        log("deiconify_windows()")
+        windows = tuple(w for w in self._id_to_window.values() if not w.is_tray() and not w.is_OR())
+        if windows:
+            # AppKit called us for an explicit Dock reopen. In this single
+            # WeChat session the main window is registered before Settings
+            # and detached chats, which are independent NORMAL windows too.
+            # Registration order survives changes in focus and stacking.
+            target = next((w for w in windows if not w._metadata.intget("transient-for", 0)
+                           and "NORMAL" in w._metadata.strtupleget("window-type")), windows[0])
+            if not target._iconified and self._focused:
+                target = next((w for w in windows if w.wid == self._focused and not w._iconified), target)
+            if envbool("LINUX_CHAT_TRACE_RESIZE", False):
+                print(f"dock-reopen window={target.wid} minimized={int(target._iconified)}", flush=True)
+            if target._iconified:
+                target.deiconify()
+            target.present()
+            return
+        # WeChat keeps only its status item when the chat window is closed.
         for window in self._id_to_window.values():
-            if deiconify := getattr(window, "deiconify", None):
-                # noinspection calling-non-callable
-                deiconify()
+            if window.is_tray() and getattr(window.tray_widget, "is_application_tray", False):
+                window.tray_widget.handle_click(1)
+                return
 
     def resize_windows(self, new_size_fn: Callable) -> None:
         for window in self._id_to_window.values():
@@ -572,7 +589,7 @@ class WindowManagerClient(StubClientSubsystem):
             backing_size = bw, bh
             # try to preserve the location:
             metadata["set-initial-position"] = True
-            metadata["requested-position"] = x, y
+            metadata["requested-position"] = self.get_subsystem("display").cp(x, y)
             window = self.make_new_window(wid, geom, backing_size, metadata, override_redirect, client_properties)
             window._resize_counter = resize_counter
             # if we had a backing already,

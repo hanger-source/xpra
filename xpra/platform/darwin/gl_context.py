@@ -1,3 +1,4 @@
+# Modified by hanger-source on 2026-12-23 for Linux App on HL.
 # This file is part of Xpra.
 # Copyright (C) 2018 Antoine Martin <antoine@xpra.org>
 # Xpra is released under the terms of the GNU GPL v2, or, at your option, any
@@ -44,7 +45,9 @@ class AGLWindowContext:
         self.gl_context = gl_context
         self.nsview = nsview
         log("%s", self)
+        nsview.setWantsBestResolutionOpenGLSurface_(True)
         self.gl_context.setView_(nsview)
+        self._surface_scale = self._view_scale()
 
     def __enter__(self):
         assert self.gl_context
@@ -67,13 +70,23 @@ class AGLWindowContext:
         log("update_geometry() gl_context=%s", glc)
         if glc:
             glc.update()
+            self._surface_scale = self._view_scale()
 
     def __del__(self):
         self.destroy()
 
+    def _view_scale(self) -> float:
+        return float(self.nsview.convertSizeToBacking_((1, 1)).width) if self.nsview else 1.0
+
     def get_scale_factor(self) -> float:
-        nswindow = self.nsview.window() if self.nsview else None
-        return nswindow.backingScaleFactor() if nswindow else 1.0
+        # AppKit can center a newly mapped dialog on its parent's display
+        # after setView_ without a resize or a GTK monitor change. Sync the
+        # drawable before do_present_fbo uses the new scale for the viewport.
+        scale = self._view_scale()
+        if scale != self._surface_scale and self.gl_context:
+            log("drawable scale changed from %s to %s", self._surface_scale, scale)
+            self.update_geometry()
+        return scale
 
     def destroy(self) -> None:
         self.gl_context = None

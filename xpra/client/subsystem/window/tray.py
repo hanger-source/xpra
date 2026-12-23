@@ -1,3 +1,4 @@
+# Modified by hanger-source on 2026-12-23 for Linux App on HL.
 # This file is part of Xpra.
 # Copyright (C) 2010 Antoine Martin <antoine@xpra.org>
 # Xpra is released under the terms of the GNU GPL v2, or, at your option, any
@@ -109,7 +110,9 @@ class WindowTray(StubClientSubsystem):
                     keyboard = self.get_subsystem("keyboard")
                     modifiers = keyboard.get_current_modifiers() if keyboard else ()
                     buttons = (button, ) if pressed else ()
-                    pointer.send_button(-1, wid, button, pressed, pointer.get_mouse_position(), modifiers, buttons, {})
+                    x, y, w, h = tray_widget.get_geometry()
+                    center = self.get_subsystem("display").cp(x + w // 2, y + h // 2)
+                    pointer.send_button(-1, wid, button, pressed, center, modifiers, buttons, {})
                 tray.reconfigure()
 
         def tray_mouseover(x, y):

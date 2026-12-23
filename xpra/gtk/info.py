@@ -1,3 +1,4 @@
+# Modified by hanger-source on 2026-12-23 for Linux App on HL.
 #!/usr/bin/env python3
 # This file is part of Xpra.
 # Copyright (C) 2015 Antoine Martin <antoine@xpra.org>
@@ -11,7 +12,7 @@ from collections.abc import Callable
 import cairo
 
 from xpra.gtk.util import get_root_size, get_default_root_window
-from xpra.os_util import WIN32, gi_import
+from xpra.os_util import OSX, WIN32, gi_import
 from xpra.util.env import envint, envbool, IgnoreWarningsContext
 from xpra.log import Logger, consume_verbose_argv
 
@@ -35,7 +36,7 @@ def get_screen_info(display, screen) -> dict[str, Any]:
         except Exception:
             pass
     with IgnoreWarningsContext():
-        info["name"] = screen.make_display_name()
+        info["name"] = "macOS" if OSX else screen.make_display_name()
     with IgnoreWarningsContext():
         for x in ("width", "height", "width_mm", "height_mm", "resolution", "primary_monitor"):
             fn = getattr(screen, "get_" + x)
@@ -327,7 +328,7 @@ def get_display_info(xscale=1, yscale=1) -> dict[str, Any]:
     with IgnoreWarningsContext():
         info: dict[str, Any] = {
             "root-size": xy(root_size),
-            "name": display.get_name(),
+            "name": "macOS" if OSX else display.get_name(),
             "pointer": xy(display.get_pointer()[-3:-1]),
             "devices": len(display.list_devices()),
             "default_cursor_size": avg(display.get_default_cursor_size()),
@@ -483,7 +484,11 @@ def get_screen_sizes(xscale: float = 1, yscale: float = 1) -> list[tuple[int, in
             hmm = round(sh * 25.4 / 96)
         screenlog(" using %ix%i mm", wmm, hmm)
     with IgnoreWarningsContext():
-        screen0 = (screen.make_display_name(), xs(sw), ys(sh),
+        # GDK Quartz uses NSHost.name here. Reverse DNS can block the UI
+        # thread past the handshake deadline. This label is descriptive;
+        # actual geometry and per-monitor identities come from GDK separately.
+        label = "macOS" if OSX else screen.make_display_name()
+        screen0 = (label, xs(sw), ys(sh),
                    wmm, hmm,
                    monitors,
                    work_x, work_y, work_width, work_height)

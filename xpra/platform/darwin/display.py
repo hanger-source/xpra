@@ -1,12 +1,14 @@
+# Modified by hanger-source on 2026-12-23 for Linux App on HL.
 # This file is part of Xpra.
 # Copyright (C) 2026 Antoine Martin <antoine@xpra.org>
 # Xpra is released under the terms of the GNU GPL v2, or, at your option, any
 # later version. See the file COPYING for details.
 
 from Quartz.CoreGraphics import CGDisplayRegisterReconfigurationCallback, CGDisplayRemoveReconfigurationCallback
-from Quartz import kCGDisplaySetModeFlag
+from Quartz import kCGDisplayBeginConfigurationFlag, kCGDisplaySetModeFlag
 
 from xpra.log import Logger
+from xpra.util.env import envbool
 
 log = Logger("osx", "events")
 
@@ -38,6 +40,10 @@ class DarwinDisplayReconfigWatcher:
 
     def cg_display_change(self, display, flags, userinfo) -> None:
         log("cg_display_change%s", (display, flags, userinfo))
+        if flags & ~kCGDisplayBeginConfigurationFlag:
+            self.display.screen_size_changed()
+        if not envbool("XPRA_OPENGL_REINIT_WINDOWS", True):
+            return
         if not (flags & kCGDisplaySetModeFlag):
             # The display mode has not changed.
             return

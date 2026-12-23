@@ -1,3 +1,4 @@
+# Modified by hanger-source on 2026-12-23 for Linux App on HL.
 # This file is part of Xpra.
 # Copyright (C) 2011 Serviware (Arthur Huillet, <ahuillet@serviware.com>)
 # Copyright (C) 2010 Antoine Martin <antoine@xpra.org>
@@ -87,6 +88,8 @@ class ClientWindowBase(ClientWidgetBase):
         self._client_properties = client_properties
         self._set_initial_position = metadata.boolget("set-initial-position", False)
         self._requested_position = metadata.intpair("requested-position", NOT_REQUESTED)
+        if self._requested_position != NOT_REQUESTED:
+            self._requested_position = self.sp(*self._requested_position)
         self.size_constraints = typedict()
         self.geometry_hints = typedict()
         self.content_types: tuple[str, ...] = ()

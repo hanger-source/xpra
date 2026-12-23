@@ -1,3 +1,4 @@
+# Modified by hanger-source on 2026-12-23 for Linux App on HL.
 # This file is part of Xpra.
 # Copyright (C) 2012 Serviware (Arthur Huillet, <ahuillet@serviware.com>)
 # Copyright (C) 2012 Antoine Martin <antoine@xpra.org>
@@ -45,6 +46,14 @@ class GLClientWindowBase(ClientWindow):
             self.drawing_area = None
             w, h = self.get_size()
             self.new_backing(w, h)
+        elif da and self._backing:
+            # Keep the existing NSWindow when moving between 1x and 2x.
+            def update_geometry(context) -> None:
+                if context:
+                    context.update_geometry()
+
+            self._backing.with_gl_context(update_geometry)
+            self.repaint(0, 0, *self._size)
 
     def remove_backing(self) -> None:
         b = self._backing

@@ -1,3 +1,4 @@
+# Modified by hanger-source on 2026-12-23 for Linux App on HL.
 # This file is part of Xpra.
 # Copyright (C) 2010 Antoine Martin <antoine@xpra.org>
 # Xpra is released under the terms of the GNU GPL v2, or, at your option, any
@@ -460,7 +461,15 @@ class DisplayClient(StubClientSubsystem):
 
     def get_monitors_info(self) -> dict:
         from xpra.platform.gui import get_monitors_info
-        return get_monitors_info(self.xscale, self.yscale)
+        monitors = get_monitors_info(self.xscale, self.yscale)
+        if self.dpi > 0:
+            # Use the same effective DPI as the X11 desktop, even with
+            # monitors which report different physical pixel densities.
+            for monitor in monitors.values():
+                _, _, width, height = monitor["geometry"]
+                monitor["width-mm"] = round(width * 25.4 / self.cx(self.dpi))
+                monitor["height-mm"] = round(height * 25.4 / self.cy(self.dpi))
+        return monitors
 
     def get_monitor_relative_position(self, position: Sequence[int]) -> tuple[int, int, int] | None:
         if len(position) < 2:
@@ -635,6 +644,11 @@ class DisplayClient(StubClientSubsystem):
     def do_process_screen_size_change(self) -> None:
         self.screen_size_change_timer = 0
         changed = self.update_screen_size()
+        if OSX:
+            # Reconnects can leave the same desktop size but a new origin.
+            for window in self.get_windows():
+                if not window.is_tray():
+                    window.ensure_visible(layout_changed=True)
         log("do_process_screen_size_change() changed=%s, MONITOR_CHANGE_REINIT=%s", changed, MONITOR_CHANGE_REINIT)
         if changed and MONITOR_CHANGE_REINIT:
             log.info("screen size change: will reinit the windows")

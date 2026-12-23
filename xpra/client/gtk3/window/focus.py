@@ -1,3 +1,4 @@
+# Modified by hanger-source on 2026-12-23 for Linux App on HL.
 # This file is part of Xpra.
 # Copyright (C) 2010 Antoine Martin <antoine@xpra.org>
 # Copyright (C) 2008 Nathaniel Smith <njs@pobox.com>
@@ -123,8 +124,14 @@ class FocusWindow(GtkStubWindow):
         return change
 
     def _unfocus(self) -> bool:
-        self._client.window_ungrab()
         window = self.get_subsystem("window")
+        # A dialog can still own focus when its parent is minimized.
+        # update_focus(False) would synthesize focus on that parent first,
+        # which tells the server to restore the just-iconified window.
+        if self._iconified and window and not window.has_focus(self.wid):
+            log("ignoring focus loss for inactive minimized window %#x", self.wid)
+            return False
+        self._client.window_ungrab()
         if window and window.pointer_grabbed == self.wid:
             # we lost focus, assume we also lost the grab:
             window.pointer_grabbed = None

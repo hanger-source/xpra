@@ -1,3 +1,4 @@
+# Modified by hanger-source on 2026-12-23 for Linux App on HL.
 # This file is part of Xpra.
 # Copyright (C) 2026 Netflix, Inc.
 # Copyright (C) 2011 Serviware (Arthur Huillet, <ahuillet@serviware.com>)
@@ -797,6 +798,10 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
             else:
                 self.cancel_send_iconifiy_timer()
                 self._frozen = False
+                if OSX:
+                    # A quick Dock restore can beat the delayed unmap. The
+                    # server still has a mapped, iconic window in that case.
+                    self._window_state["iconified"] = False
                 self.process_map_event()
         statelog("window_state_updated(..) state updates: %s, actual updates: %s, server updates: %s",
                  state_updates, actual_updates, server_updates)
@@ -1472,6 +1477,8 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
         return self._client_properties.copy()
 
     def process_map_event(self) -> None:
+        if OSX:
+            self.ensure_visible()
         x, y, w, h = self.get_drawing_area_geometry()
         state = self._window_state
         props = self.get_map_client_properties()
@@ -1502,7 +1509,56 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
             if htf:
                 self.get_subsystem("window").update_focus(self.wid, htf)
 
+    def reachable_position(self, x: int, y: int, w: int, h: int, *, fit=False) -> tuple[int, int]:
+        # GDK monitor work areas and drawing-area positions are in the
+        # same top-left logical points, including on a left-hand screen.
+        # A single desktop bounding box also contains gaps between screens.
+        if self.is_OR() or self._fullscreen or self._maximized:
+            return x, y
+        display = self.get_display()
+        top = self.get_window_frame_size()[2] if self.get_decorated() else 0
+        best, most = None, 0
+        for i in range(display.get_n_monitors()):
+            r = display.get_monitor(i).get_workarea()
+            across = min(x + w, r.x + r.width) - max(x, r.x)
+            down = min(y - top + min(32, h), r.y + r.height) - max(y - top, r.y)
+            if across >= min(w, 64) and down >= min(h, 16):
+                # During a move only require a reachable drag strip. On
+                # map or display change fit the whole frame, without resizing.
+                if not fit:
+                    return x, y
+                overlap = across * (min(y + h, r.y + r.height) - max(y - top, r.y))
+                if overlap > most:
+                    best, most = r, overlap
+        if best:
+            nx = max(best.x, min(x, best.x + best.width - w))
+            ny = max(best.y + top, min(y, best.y + best.height - h))
+            return nx, ny
+        primary = display.get_primary_monitor()
+        if not primary:
+            return x, y
+        area = primary.get_workarea()
+        nx = area.x + max(0, (area.width - w) // 2)
+        ny = area.y + top + max(0, (area.height - h - top) // 2)
+        geomlog("recovering inaccessible window %#x from %s to %s", self.wid, (x, y), (nx, ny))
+        return nx, ny
+
+    def ensure_visible(self, *, layout_changed=False) -> None:
+        if self.is_OR() or self._iconified or not self.get_mapped():
+            return
+        x, y, w, h = self.get_drawing_area_geometry()
+        pos = self.reachable_position(x, y, w, h, fit=True)
+        if pos != (x, y):
+            geomlog("fitting window %#x from %s to %s", self.wid, (x, y), pos)
+            self.get_window().move(*pos)
+        elif layout_changed and self._pos != pos:
+            # GDK Quartz can update its root origin without a window
+            # configure event. Publish the new coordinates to X11 as well.
+            self.update_configure_geometry("display layout", (x, y, w, h))
+
     def get_window_frame_size(self) -> Sequence[int]:
+        if OSX and not self.get_decorated():
+            return (0, 0, 0, 0)
         frame = self._client.get_frame_extents(self).get("frame", ())
         if not frame:
             # default to global value we may have:
@@ -1617,7 +1673,8 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
         h = max(1, h)
         ox, oy = self._pos
         dx, dy = x - ox, y - oy
-        skip_geometry = dx == 0 and dy == 0 and self._size == (w, h)
+        same_size = self._size == (w, h)
+        skip_geometry = dx == 0 and dy == 0 and same_size
         self._pos = (x, y)
         self.update_relative_position()
         geomlog("%s: current size=%s, new size=%s, moved by=%s, backing=%s, iconified=%s",
@@ -1625,6 +1682,10 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
         self._size = (w, h)
         self._set_backing_size(w, h)
         self.send_configure_event(skip_geometry, (x, y, w, h))
+        if OSX and same_size and (dx or dy) and self.is_GL():
+            # AppKit moves the existing surface. Content damage and
+            # monitor/scale changes repaint independently.
+            return
         if self._backing and not self._iconified:
             geomlog("%s: queueing redraw", source)
             self.repaint(0, 0, w, h)
@@ -1812,17 +1873,24 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
             self.realize()
         # adjust for window frame:
         window = self.get_window()
-        ox, oy = window.get_origin()[-2:]
-        rx, ry = window.get_root_origin()
-        ax = x - (ox - rx)
-        ay = y - (oy - ry)
-        geomlog("window origin=%ix%i, root origin=%ix%i, actual position=%ix%i", ox, oy, rx, ry, ax, ay)
+        if OSX:
+            # GDK Quartz takes the content origin in move()/move_resize().
+            # Subtracting the frame here applies the title bar twice.
+            ax, ay = x, y
+        else:
+            ox, oy = window.get_origin()[-2:]
+            rx, ry = window.get_root_origin()
+            ax = x - (ox - rx)
+            ay = y - (oy - ry)
+            geomlog("window origin=%ix%i, root origin=%ix%i, actual position=%ix%i", ox, oy, rx, ry, ax, ay)
         # validate against edge of screen (ensure window is shown):
         # note: some window managers apply their own, stricter constraints to application-initiated moves,
         # ie: muffin and mutter shove the window fully onscreen - even with `_NET_MOVERESIZE_WINDOW`
         # and a pager source indication, only user-initiated moves are allowed to leave a window partially offscreen,
         # so with `sharing=combine`, a window overlapping this client's area may end up at the edge of the screen instead
-        if CLAMP_WINDOW_TO_SCREEN:
+        if OSX and not self.is_OR():
+            ax, ay = self.reachable_position(ax, ay, w, h)
+        elif CLAMP_WINDOW_TO_SCREEN:
             display = self._client.get_subsystem("display")
             mw, mh = display.get_root_size() if display else (0, 0)
             if (ax + w) <= 0:
