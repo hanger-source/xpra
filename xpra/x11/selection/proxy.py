@@ -1,3 +1,4 @@
+# Modified by hanger-source on 2026-12-23 for Linux App on HL.
 # This file is part of Xpra.
 # Copyright (C) 2025 Antoine Martin <antoine@xpra.org>
 # Xpra is released under the terms of the GNU GPL v2, or, at your option, any
@@ -10,6 +11,7 @@ from typing import Sequence, Any, Final
 from xpra.util.env import envbool
 from xpra.os_util import gi_import
 from xpra.clipboard.common import ClipboardCallback, env_timeout
+from xpra.clipboard.core import MAX_CLIPBOARD_PACKET_SIZE
 from xpra.clipboard.targets import must_discard_extra, must_discard, TEXT_TARGETS
 from xpra.clipboard.proxy import ClipboardProxyCore, filter_data
 from xpra.util.env import first_time
@@ -36,7 +38,6 @@ X11Window = X11WindowBindings()
 CurrentTime: Final[int] = constants["CurrentTime"]
 StructureNotifyMask: Final[int] = constants["StructureNotifyMask"]
 
-MAX_DATA_SIZE: int = 4 * 1024 * 1024
 RECLAIM = envbool("XPRA_CLIPBOARD_RECLAIM", True)
 BLOCKLISTED_CLIPBOARD_CLIENTS: list[str] = os.environ.get(
     "XPRA_BLOCKLISTED_CLIPBOARD_CLIENTS",
@@ -383,8 +384,11 @@ class ClipboardProxy(ClipboardProxyCore, GObject.GObject):
             return
         if self.owned or not self._can_send or xid == 0:
             return
+        # XFixes names another owner, even if a preceding SelectionClear
+        # has left the idle guard armed. The core schedules the token for
+        # this change. Scheduling it twice replays stale clipboard data.
+        self.cancel_unblock()
         self.do_owner_changed()
-        self.schedule_emit_token()
 
     def do_emit_token(self) -> bool:
         # we collect the targets (and contents for greedy clients) here,
@@ -595,7 +599,10 @@ class ClipboardProxy(ClipboardProxyCore, GObject.GObject):
         try:
             with xsync:
                 dtype, dformat = X11Window.GetWindowPropertyType(self.xid, atom, True)
-                data = X11Window.XGetWindowProperty(self.xid, atom, dtype, buffer_size=MAX_DATA_SIZE, incr=True)
+                # Qt can put an entire PNG in one BIG-REQUESTS property.
+                # Read up to the protocol limit and reject a partial property
+                # rather than passing a truncated image to the decoder.
+                data = X11Window.XGetWindowProperty(self.xid, atom, dtype, buffer_size=MAX_CLIPBOARD_PACKET_SIZE)
                 # all the code below deals with INCRemental transfers:
                 if dtype == "INCR" and incr is None:
                     # start of an incremental transfer, extract the size
