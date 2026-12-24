@@ -1,3 +1,4 @@
+# Modified by hanger-source on 2026-12-24 for Linux App on HL.
 # This file is part of Xpra.
 # Copyright (C) 2012 Antoine Martin <antoine@xpra.org>
 # Xpra is released under the terms of the GNU GPL v2, or, at your option, any
@@ -5,7 +6,7 @@
 
 from collections.abc import Sequence
 
-from xpra.os_util import gi_import, WIN32
+from xpra.os_util import gi_import, OSX, WIN32
 from xpra.util.env import envbool, first_time
 from xpra.log import Logger
 
@@ -62,6 +63,58 @@ CURSOR_ALIASES: dict[str, tuple[str, ...]] = {
     "bottom_left_corner": ("sw-resize", "nesw-resize"),
     "bottom_right_corner": ("se-resize", "nwse-resize"),
 }
+
+
+# Quartz returns an arrow even for unknown names. Only ask for supported
+# CSS cursors, so an application's own bitmap (including blank) survives.
+QUARTZ_NAMES = frozenset("""
+    default pointer text vertical-text crosshair cell grab grabbing move
+    copy alias not-allowed no-drop context-menu zoom-in zoom-out all-scroll
+    wait progress help col-resize row-resize ns-resize ew-resize nwse-resize
+    nesw-resize n-resize e-resize s-resize w-resize ne-resize se-resize
+    sw-resize nw-resize none
+""".split())
+QUARTZ_ALIASES = {
+    "arrow": "default", "left_ptr": "default", "top_left_arrow": "default",
+    "hand1": "pointer", "hand2": "pointer", "pointing_hand": "pointer",
+    "xterm": "text", "ibeam": "text", "cross": "crosshair", "tcross": "crosshair",
+    "openhand": "grab", "closedhand": "grabbing", "fleur": "move",
+    "dnd-copy": "copy", "dnd-link": "alias", "dnd-move": "move",
+    "dnd-none": "no-drop", "forbidden": "not-allowed", "question_arrow": "help",
+    "left_ptr_watch": "progress", "watch": "wait", "clock": "wait",
+    "double_arrow": "ns-resize",
+}
+
+# Without an Xcursor theme Xorg's core font reports no name, even for
+# left_ptr and xterm. Keys are crc32(bytes((w,h,xhot,yhot)) + RGBA)
+# from XFixesGetCursorImage after XCreateFontCursor(XC_<name>).
+# Include the pixels and hotspot: many unrelated glyphs are 16x16.
+CORE_GLYPHS = {
+    0xb9ea44df: "arrow", 0x2aa1707e: "left_ptr", 0x2ac1e186: "top_left_arrow",
+    0xa6a55570: "xterm", 0x4c2df5ee: "hand1", 0x0811374a: "hand2",
+    0xe11f0891: "fleur", 0xdfb8d6b1: "sb_v_double_arrow", 0x04d4a54c: "sb_h_double_arrow",
+    0x72f2b177: "bottom_left_corner", 0x54ccc00d: "bottom_right_corner",
+    0x20e61152: "top_left_corner", 0x80507c0c: "top_right_corner",
+    0x27c54816: "bottom_side", 0x1d1e609b: "top_side",
+    0x2426154a: "left_side", 0xcf56ade1: "right_side",
+    0x311c933e: "cross", 0xbe047361: "crosshair", 0xa053974e: "tcross",
+    0x9e082fd6: "watch", 0xf3efd8f0: "clock", 0x01e9cf0b: "question_arrow",
+    0xf02298ea: "double_arrow",
+}
+
+
+def quartz_cursor(display, name: str, data: Sequence):
+    name = name.lower()
+    if not name:
+        w, h, x, y, _, pixels = data[3:9]
+        if not (0 <= x < w <= 16 and 0 <= y < h <= 16 and pixels and len(pixels) == w * h * 4):
+            return None
+        from zlib import crc32
+        name = CORE_GLYPHS.get(crc32(bytes((w, h, x, y)) + bytes(pixels)), "")
+    css = CURSOR_ALIASES.get(name, (QUARTZ_ALIASES.get(name, name),))[0]
+    if css in QUARTZ_NAMES:
+        return new_cursor(display, css)
+    return None
 
 
 def new_cursor(display, cursor_name: str):
@@ -125,7 +178,14 @@ def make_cursor(cursor_data: Sequence, xscale=1.0, yscale=1.0) -> Gdk.Cursor | N
         Ellipsizer(cursor_data),
         len(cursor_data) >= 10, bool(cursor_types), xscale, yscale, USE_LOCAL_CURSORS)
     pixbuf = None
-    if len(cursor_data) >= 10 and cursor_types and USE_LOCAL_CURSORS:
+    if OSX and USE_LOCAL_CURSORS:
+        # GdkQuartzCursor already owns an NSCursor with its own logical
+        # size and hotspot. get_image() can be empty on this backend.
+        name = bytestostr(cursor_data[9]) if len(cursor_data) >= 10 else ""
+        native = quartz_cursor(display, name, cursor_data)
+        if native is not None:
+            return native
+    elif len(cursor_data) >= 10 and cursor_types and USE_LOCAL_CURSORS:
         cursor_name = bytestostr(cursor_data[9])
         pixbuf = get_local_cursor(cursor_name)
     # create cursor from the pixel data:
