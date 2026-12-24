@@ -1,4 +1,4 @@
-# Modified by hanger-source on 2026-12-23 for Linux App on HL.
+# Modified by hanger-source on 2026-12-24 for Linux App on HL.
 # This file is part of Xpra.
 # Copyright (C) 2026 Netflix, Inc.
 # Copyright (C) 2011 Serviware (Arthur Huillet, <ahuillet@serviware.com>)
@@ -1496,6 +1496,8 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
             # we may have cleared the backing, so we must re-create one:
             self._set_backing_size(w, h)
         self._been_mapped = True
+        if OSX:
+            sx, sy = self.get_subsystem("display").get_server_position((sx, sy))
         packet = [WINDOW_MAP, self.wid, sx, sy, sw, sh, props, state]
         if monitor := self.get_monitor_position(x, y):
             packet.append(monitor)
@@ -1544,6 +1546,9 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
         return nx, ny
 
     def ensure_visible(self, *, layout_changed=False) -> None:
+        if layout_changed:
+            # A monitor removed by Quartz may still be held by this window.
+            self._monitor = None
         if self.is_OR() or self._iconified or not self.get_mapped():
             return
         x, y, w, h = self.get_drawing_area_geometry()
@@ -1551,10 +1556,14 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
         if pos != (x, y):
             geomlog("fitting window %#x from %s to %s", self.wid, (x, y), pos)
             self.get_window().move(*pos)
-        elif layout_changed and self._pos != pos:
-            # GDK Quartz can update its root origin without a window
-            # configure event. Publish the new coordinates to X11 as well.
-            self.update_configure_geometry("display layout", (x, y, w, h))
+        elif layout_changed:
+            # The same local position can now map to a different X11 root
+            # position. Publish it after configure-display even if GTK sent
+            # no configure event. A pure origin change needs no new backing.
+            if self._pos == pos and self._size == (w, h):
+                self.send_configure_event(False, (x, y, w, h))
+            else:
+                self.update_configure_geometry("display layout", (x, y, w, h))
 
     def get_window_frame_size(self) -> Sequence[int]:
         if OSX and not self.get_decorated():
@@ -1725,6 +1734,8 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
         if not self._fullscreen and not self._maximized:
             sw, sh = self.snap_to_server_grid(sw, sh, nearest=sw != w or sh != h)
 
+        if OSX:
+            sx, sy = self.get_subsystem("display").get_server_position((sx, sy))
         if self._client.legacy_server():
             packet: list[PacketElement] = [self.wid, sx, sy, sw, sh, props, self._resize_counter, state, skip_geometry]
             pwid = self.wid
@@ -1732,7 +1743,10 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
                 pwid = -1
             packet.append(pwid)
             if hasattr(self, "get_mouse_position"):
-                packet.append(self.get_mouse_position())
+                pointer_position = self.get_mouse_position()
+                if OSX:
+                    pointer_position = self.get_subsystem("display").get_server_position(pointer_position)
+                packet.append(pointer_position)
             else:
                 packet.append((-1, -1))
             keyboard = self.get_subsystem("keyboard")

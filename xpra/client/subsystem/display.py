@@ -1,4 +1,4 @@
-# Modified by hanger-source on 2026-12-23 for Linux App on HL.
+# Modified by hanger-source on 2026-12-24 for Linux App on HL.
 # This file is part of Xpra.
 # Copyright (C) 2010 Antoine Martin <antoine@xpra.org>
 # Xpra is released under the terms of the GNU GPL v2, or, at your option, any
@@ -598,13 +598,20 @@ class DisplayClient(StubClientSubsystem):
         """ convert X,Y coordinates from client to server """
         return self.cx(x), self.cy(y)
 
-    @staticmethod
-    def get_server_position(position: Sequence[int]) -> tuple[int, int]:
+    def get_server_position(self, position: Sequence[int]) -> tuple[int, int]:
         """Return an absolute position in the coordinate space sent to the server."""
+        # Quartz can keep a non-zero monitor origin after an external
+        # display is removed. X11 always starts at the bounding box's
+        # top left. The layout and position are already in server pixels.
+        if OSX:
+            return self._monitor_layout.normalized_position(int(position[0]), int(position[1]))
         return int(position[0]), int(position[1])
 
     def get_client_position(self, x: int, y: int) -> tuple[int, int]:
         """Convert an absolute server position to native window coordinates."""
+        if OSX:
+            x += self._monitor_layout.min_x
+            y += self._monitor_layout.min_y
         return self.sp(x, y)
 
     ######################################################################
