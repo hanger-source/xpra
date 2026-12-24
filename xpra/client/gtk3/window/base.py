@@ -1525,8 +1525,8 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
             across = min(x + w, r.x + r.width) - max(x, r.x)
             down = min(y - top + min(32, h), r.y + r.height) - max(y - top, r.y)
             if across >= min(w, 64) and down >= min(h, 16):
-                # During a move only require a reachable drag strip. On
-                # map or display change fit the whole frame, without resizing.
+                # Only fit a newly mapped window. A window already spanning
+                # two screens must stay put if its drag strip is reachable.
                 if not fit:
                     return x, y
                 overlap = across * (min(y + h, r.y + r.height) - max(y - top, r.y))
@@ -1552,7 +1552,7 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
         if self.is_OR() or self._iconified or not self.get_mapped():
             return
         x, y, w, h = self.get_drawing_area_geometry()
-        pos = self.reachable_position(x, y, w, h, fit=True)
+        pos = self.reachable_position(x, y, w, h, fit=not layout_changed)
         if pos != (x, y):
             geomlog("fitting window %#x from %s to %s", self.wid, (x, y), pos)
             self.get_window().move(*pos)
@@ -1576,6 +1576,16 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
         return frame
 
     def get_monitor_position(self, x: int | None = None, y: int | None = None) -> dict[str, Any]:
+        if OSX:
+            if x is None or y is None:
+                x, y = self.get_position()
+            # Use the display snapshot sent to X11, just like pointer events.
+            # The monitor under the window centre may differ from its origin.
+            position = self.get_subsystem("display").get_monitor_relative_position((self.cx(x), self.cy(y)))
+            if position is None:
+                return {}
+            index, dx, dy = position
+            return {"index": index, "position": (dx, dy)}
         monitor = self._monitor
         if monitor is None:
             gdkwin = self.get_window()
@@ -1913,7 +1923,11 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
         # and a pager source indication, only user-initiated moves are allowed to leave a window partially offscreen,
         # so with `sharing=combine`, a window overlapping this client's area may end up at the edge of the screen instead
         if OSX and not self.is_OR():
-            ax, ay = self.reachable_position(ax, ay, w, h)
+            # A drag can pass through the gap between staggered monitors.
+            # Never pull the window back to the main screen mid-gesture.
+            from AppKit import NSEvent
+            if not NSEvent.pressedMouseButtons() & 1:
+                ax, ay = self.reachable_position(ax, ay, w, h)
         elif CLAMP_WINDOW_TO_SCREEN:
             display = self._client.get_subsystem("display")
             mw, mh = display.get_root_size() if display else (0, 0)

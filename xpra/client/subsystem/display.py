@@ -219,7 +219,7 @@ class DisplayClient(StubClientSubsystem):
         self._last_screen_settings = self.get_screen_settings()
         root_w, root_h, sss, ndesktops, desktop_names, u_root_w, u_root_h = self._last_screen_settings[:7]
         if u_root_w and u_root_h:
-            caps["desktop_size"] = self.cp(u_root_w, u_root_h)
+            caps["desktop_size"] = root_w, root_h
         if ndesktops:
             caps["desktops"] = ndesktops
             caps["desktop.names"] = tuple(desktop_names)
@@ -249,9 +249,7 @@ class DisplayClient(StubClientSubsystem):
         if BACKWARDS_COMPATIBLE:
             # legacy per-screen tuples; modern servers use the `monitors` dict instead:
             caps["screen_sizes"] = sss
-        monitors = adjust_monitor_refresh_rate(self.refresh_rate, self.get_monitors_info())
-        self._monitor_layout = MonitorLayout(monitors)
-        caps["monitors"] = monitors
+        caps["monitors"] = self._last_screen_settings[10]
         # we attach a `monitor` descriptor to our window and pointer packets,
         # so the server can map our positions onto its own area for `sharing=combine`:
         caps["monitor-relative"] = True
@@ -687,7 +685,16 @@ class DisplayClient(StubClientSubsystem):
         log("get_screen_settings() vrefresh=%s", vrefresh)
         # expose both the real and the cooked per-monitor refresh rate, as in the hello caps:
         monitors = adjust_monitor_refresh_rate(self.refresh_rate, self.get_monitors_info())
+        if OSX and not monitors and self._last_screen_settings:
+            # A transient remove notification can precede the primary
+            # display notification. Don't publish an empty desktop.
+            return self._last_screen_settings
         self._monitor_layout = MonitorLayout(monitors)
+        if OSX and self._monitor_layout:
+            # GDK's root can lag the display change. Size X11 from the
+            # same monitor snapshot used for window and pointer packets.
+            root_w, root_h = self._monitor_layout.bounding_box()
+            u_root_w, u_root_h = self.sp(root_w, root_h)
         return root_w, root_h, sss, ndesktops, desktop_names, u_root_w, u_root_h, xdpi, ydpi, vrefresh, monitors
 
     def update_screen_size(self) -> bool:

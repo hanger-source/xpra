@@ -1,4 +1,4 @@
-# Modified by hanger-source on 2026-12-23 for Linux App on HL.
+# Modified by hanger-source on 2026-12-24 for Linux App on HL.
 #!/usr/bin/env python3
 # This file is part of Xpra.
 # Copyright (C) 2011 Antoine Martin <antoine@xpra.org>
@@ -496,23 +496,38 @@ def add_monitor_colour_info(minfo: dict[str, Any], adid) -> None:
 
 
 def get_monitors_info(xscale: float = 1.0, yscale: float = 1.0) -> dict[int, Any]:
-    # start from the gtk / GdkMonitor based info (geometry, refresh-rate, ...)
-    # and enrich each monitor with colour information from CoreGraphics / AppKit.
-    # (the full per-display ICC profile is sent separately, see `get_display_icc_info`)
     from xpra.gtk.info import get_monitors_info as gtk_get_monitors_info
-    monitors_info = gtk_get_monitors_info(xscale, yscale)
-    try:
-        err, active_displays, no = CG.CGGetActiveDisplayList(99, None, None)
-    except Exception:
-        log("CGGetActiveDisplayList failed", exc_info=True)
-        return monitors_info
-    if err or not no:
-        return monitors_info
-    # match by active-display index, as `get_display_icc_info` does:
-    for i, adid in enumerate(active_displays):
-        minfo = monitors_info.get(i)
-        if minfo is None:
-            continue
+    gtk_info = gtk_get_monitors_info(xscale, yscale)
+    screens = NSScreen.screens()
+    primary = next((m for m in gtk_info.values() if m["primary"]), None)
+    if not screens or primary is None:
+        log("incomplete Quartz display change: no primary monitor")
+        return {}
+    # Quartz updates only the changed GdkMonitor's cached geometry. Adding
+    # a display on the left can leave BOTH monitors at (0, 0). Workareas
+    # are queried live, in the same coordinate space as GTK window origins.
+    # Anchor AppKit's bottom-up frames to the menu-bar screen's workarea.
+    # This also preserves GTK's offset when a screen has just gone away.
+    px, py = primary["workarea"][:2]
+    visible = screens[0].visibleFrame()
+    left = visible.origin.x
+    top = visible.origin.y + visible.size.height
+
+    def rect(frame) -> tuple[int, int, int, int]:
+        return (px + round((frame.origin.x - left) / xscale),
+                py + round((top - frame.origin.y - frame.size.height) / yscale),
+                round(frame.size.width / xscale), round(frame.size.height / yscale))
+
+    # GDK can reorder its monitor array on removal. Match the remaining
+    # refresh rate / density metadata by live workarea, never by index.
+    by_area = {m["workarea"]: m for m in gtk_info.values()}
+    monitors_info = {}
+    for i, screen in enumerate(screens):
+        adid = int(screen.deviceDescription()["NSScreenNumber"])
+        area = rect(screen.visibleFrame())
+        minfo = dict(by_area.get(area, {}))
+        minfo.update(primary=i == 0, geometry=rect(screen.frame()), workarea=area)
+        monitors_info[i] = minfo
         if name := get_display_name(adid):
             minfo["name"] = name
         add_monitor_colour_info(minfo, adid)
