@@ -1,4 +1,4 @@
-# Modified by hanger-source on 2026-12-24 for Linux App on HL.
+# Modified by hanger-source on 2026-12-25 for Linux App on HL.
 # This file is part of Xpra.
 # Copyright (C) 2026 Netflix, Inc.
 # Copyright (C) 2011 Serviware (Arthur Huillet, <ahuillet@serviware.com>)
@@ -569,7 +569,14 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
             geomlog("cannot handle more than one screen for OR offset")
             return None
         screen0 = ss[0]
-        monitors = screen0[5]
+        if OSX:
+            # Legacy screen_sizes uses stale GdkMonitor rectangles after a
+            # hotplug. Compare the popup with the same live layout used to
+            # convert its window and pointer packets, in GTK points.
+            monitors = [(i, *display.srect(*rect))
+                        for i, rect in display._monitor_layout.geometries.items()]
+        else:
+            monitors = screen0[5]
         if not monitors:
             geomlog("screen %s lacks monitors information: %s", screen0)
             return None
@@ -1243,22 +1250,23 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
         if self.moveresize_data:
             self.do_moveresize()
 
-    def initiate_pointer_moveresize(self, direction: int) -> None:
+    def initiate_pointer_moveresize(self, direction: int, button: int = 0) -> None:
         """
-        move or resize the window with the pointer until the next click, without a button held down.
-        Used by the window menu, since window managers and GDK may require a button:
-        on macOS, GDK only tracks its drags whilst the left button is pressed.
+        Follow the pointer until the drag button is released, or until
+        the next click for a move initiated from the window menu.
         """
         gdkwin = self.get_window()
         if not gdkwin:
             return
         with IgnoreWarningsContext():
             x, y, mask = self.get_root_window().get_pointer()[-3:]
-        wx, wy = gdkwin.get_root_origin()
+        if button and button not in mask_buttons(mask):
+            return
+        wx, wy = gdkwin.get_origin()[-2:] if OSX else gdkwin.get_root_origin()
         ww, wh = self.get_size()
         geomlog("initiate_pointer_moveresize(%s) pointer=%s, window=%s",
                 MOVERESIZE_DIRECTION_STRING.get(direction, direction), (x, y), (wx, wy, ww, wh))
-        self.moveresize_event = (x, y, direction, 0, mask_buttons(mask), wx, wy, ww, wh)
+        self.moveresize_event = (x, y, direction, button, mask_buttons(mask), wx, wy, ww, wh)
         self.set_moveresize_cursor(direction)
         # we don't get motion events once the pointer leaves the window, so poll it:
         self.cancel_moveresize_polling()
@@ -1270,7 +1278,7 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
             return False
         with IgnoreWarningsContext():
             x, y, mask = self.get_root_window().get_pointer()[-3:]
-        if mask_buttons(mask) != self.moveresize_event[4] and self.is_pointer_over(x, y):
+        if not self.moveresize_event[3] and mask_buttons(mask) != self.moveresize_event[4] and self.is_pointer_over(x, y):
             # leave it to `moveresize_click` so the click does not get forwarded to the server
             return True
         self.motion_moveresize(x, y, mask)
@@ -1291,6 +1299,9 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
         a click ends the moveresize started by `initiate_pointer_moveresize`,
         returns True if the button event must not be forwarded to the server
         """
+        if not depressed and self.moveresize_event and self.moveresize_event[3] == button:
+            self.end_moveresize()
+            return False
         if depressed and self.moveresize_polling_timer and self.moveresize_event and button <= 3:
             geomlog("moveresize_click(%i, %s) ending moveresize", button, depressed)
             self.end_moveresize()
@@ -1358,6 +1369,7 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
     def do_moveresize(self) -> None:
         self.moveresize_timer = 0
         mrd = self.moveresize_data
+        self.moveresize_data = ()
         geomlog("do_moveresize() data=%s", mrd)
         if not mrd:
             return
@@ -1371,7 +1383,9 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
         if move and resize:
             self.get_window().move_resize(x, y, w, h)
         elif move:
-            self.get_window().move(x, y)
+            window = self.get_window()
+            if not OSX or window.get_origin()[-2:] != (x, y):
+                window.move(x, y)
         elif resize:
             self.get_window().resize(w, h)
 
@@ -1405,6 +1419,12 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
             self.cancel_moveresize_timer()
             self.cancel_moveresize_polling()
             self.cancel_moveresize_cursor()
+        elif OSX and direction == MoveResize.MOVE and button == 1:
+            # GdkQuartzNSWindow.trackManualMove clamps y to the menu bar
+            # of NSScreen.mainScreen, even while crossing to a higher screen.
+            self.initiate_pointer_moveresize(direction, button)
+            getattr(self, "start_button_polling", noop)()
+            return
         elif MOVERESIZE_GDK:
             if direction in (MoveResize.MOVE, MoveResize.MOVE_KEYBOARD):
                 self.begin_move_drag(button, x, y, 0)
@@ -1886,6 +1906,8 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
         x, y = self.adjusted_position(x, y)
         w = max(1, w)
         h = max(1, h)
+        if OSX and self.is_OR():
+            self.window_offset = self.calculate_window_offset(x, y, w, h)
         if self.window_offset:
             x += self.window_offset[0]
             y += self.window_offset[1]
@@ -1928,7 +1950,7 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
             from AppKit import NSEvent
             if not NSEvent.pressedMouseButtons() & 1:
                 ax, ay = self.reachable_position(ax, ay, w, h)
-        elif CLAMP_WINDOW_TO_SCREEN:
+        elif not OSX and CLAMP_WINDOW_TO_SCREEN:
             display = self._client.get_subsystem("display")
             mw, mh = display.get_root_size() if display else (0, 0)
             if (ax + w) <= 0:

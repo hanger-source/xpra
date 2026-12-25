@@ -11,13 +11,14 @@ import weakref
 from collections import deque
 from time import monotonic
 
-from gi.repository import GLib
+from gi.repository import GLib, GObject
 from xpra.net.common import BACKWARDS_COMPATIBLE
 from xpra.server.source import mmap as server_mmap
 from xpra.server.source.window import WindowsConnection
 from xpra.server.window.compress import WindowSource
 from xpra.util.objects import typedict
-from xpra.x11.error import xlog
+from xpra.x11.dispatch import add_catchall_receiver
+from xpra.x11.error import xlog, xswallow
 from xpra.x11.subsystem.window import SeamlessWindowServer
 
 
@@ -54,6 +55,7 @@ sync_set = bind(xext, "XSyncSetCounter", c.c_int, ptr, c.c_ulong, SyncValue)
 sync_query = bind(xext, "XSyncQueryCounter", c.c_int, ptr, c.c_ulong, c.POINTER(SyncValue))
 connection = bind(c.CDLL("libX11-xcb.so.1"), "XGetXCBConnection", ptr, ptr)
 free = bind(c.CDLL(None), "free", None, ptr)
+memcmp = bind(c.CDLL(None), "memcmp", c.c_int, ptr, ptr, c.c_size_t)
 generate_id = bind(xcb, "xcb_generate_id", u32, ptr)
 attach = bind(xcb, "xcb_shm_attach_fd_checked", Cookie, ptr, u32, c.c_int, u8)
 check = bind(xcb, "xcb_request_check", ptr, ptr, Cookie)
@@ -174,6 +176,18 @@ class Frames:
         if depth not in (24, 32) or actual != size:
             raise ValueError("unexpected Xorg ZPixmap layout")
         alpha = depth == 32 and not source.discard_alpha
+        if (alpha and source.is_OR and not source.is_tray and source._sequence == 1
+                and (x, y, w, h) == (0, 0, width, height)):
+            # CreateWindow and MapWindow can arrive in the same XCB batch.
+            # In that case XComposite may already have copied the opaque
+            # black root into the ARGB popup. Recognize only an exact full
+            # fill, never infer it from dark corners or from a timeout.
+            # Leave the slot free until the application damages the pixmap.
+            first = u32.from_buffer(source._mmap.mmap, offset)
+            if first.value == 0xff000000:
+                start = c.addressof(first)
+                if memcmp(start, start + 4, size - 4) == 0 and is_popup(source):
+                    return
         fmt = "BGRA" if alpha else "BGRX"
         # The profile's tray reader consumes native BGRA before acknowledging.
         if fmt not in source.rgb_formats and not source.is_tray:
@@ -253,6 +267,37 @@ class ResizeSync:
         return False
 
 
+def is_popup(source):
+    if not POPUPS.isdisjoint(source.window_type):
+        return True
+    # Qt also uses untyped override-redirect windows for custom popups.
+    # QXcbWindow requests SaveUnder for them, unlike ordinary surfaces.
+    from xpra.x11.bindings.window import X11WindowBindings
+    with xswallow:
+        attrs = X11WindowBindings().getWindowAttributes(source.window.get_property("xid"))
+        return bool(attrs and attrs["save-under"])
+    return False
+
+
+class PopupBackground(GObject.GObject):
+    # Override-redirect menus bypass the WM's map request and _add_new_window.
+    # Initialize the ARGB background on creation, before XComposite copies
+    # the opaque root into the new backing. Never clear a painted window.
+    __gsignals__ = {"x11-create-event": (GObject.SignalFlags.RUN_LAST, None, (GObject.TYPE_PYOBJECT,))}
+
+    def do_x11_create_event(self, event):
+        from xpra.x11.bindings.core import get_root_xid
+        from xpra.x11.bindings.display_source import get_display_ptr
+        from xpra.x11.bindings.window import X11WindowBindings
+        if event.delivered_to != get_root_xid():
+            return
+        with xswallow:
+            attrs = X11WindowBindings().getWindowAttributes(event.window)
+            if (attrs and attrs["override-redirect"] and attrs["save-under"]
+                    and attrs["depth"] == 32 and not attrs["map-state"]):
+                set_background(get_display_ptr(), event.window, 0)
+
+
 def add_window(self, window):
     from xpra.x11.bindings.display_source import get_display_ptr
     display = get_display_ptr()
@@ -319,6 +364,7 @@ def cleanup(self):
 
 
 server_mmap.init_server_mmap = map_pixels
+add_catchall_receiver("x11-create-event", PopupBackground())
 server_mmap.MMAP_Connection.cleanup = cleanup
 WindowSource.process_damage_region = draw
 WindowsConnection.client_ack_damage = ack
