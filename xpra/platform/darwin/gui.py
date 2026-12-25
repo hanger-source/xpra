@@ -1,4 +1,4 @@
-# Modified by hanger-source on 2026-12-24 for Linux App on HL.
+# Modified by hanger-source on 2026-12-25 for Linux App on HL.
 #!/usr/bin/env python3
 # This file is part of Xpra.
 # Copyright (C) 2011 Antoine Martin <antoine@xpra.org>
@@ -499,19 +499,32 @@ def get_monitors_info(xscale: float = 1.0, yscale: float = 1.0) -> dict[int, Any
     from xpra.gtk.info import get_monitors_info as gtk_get_monitors_info
     gtk_info = gtk_get_monitors_info(xscale, yscale)
     screens = NSScreen.screens()
-    primary = next((m for m in gtk_info.values() if m["primary"]), None)
-    if not screens or primary is None:
-        log("incomplete Quartz display change: no primary monitor")
+    if not screens:
+        log("incomplete Quartz display change: no screens")
         return {}
     # Quartz updates only the changed GdkMonitor's cached geometry. Adding
     # a display on the left can leave BOTH monitors at (0, 0). Workareas
     # are queried live, in the same coordinate space as GTK window origins.
-    # Anchor AppKit's bottom-up frames to the menu-bar screen's workarea.
-    # This also preserves GTK's offset when a screen has just gone away.
-    px, py = primary["workarea"][:2]
-    visible = screens[0].visibleFrame()
-    left = visible.origin.x
-    top = visible.origin.y + visible.size.height
+    # The primary may be the only monitor GTK has seen so far. If GTK
+    # lost the primary marker, the visible desktop still has a common
+    # top-left in both coordinate spaces, regardless of monitor order.
+    by_area = {m["workarea"]: m for m in gtk_info.values() if m.get("workarea")}
+    primary = next((area for area, m in by_area.items() if m["primary"]), None)
+    visible = [s.visibleFrame() for s in screens]
+    main = visible[0]
+    if primary and primary[2:] == (round(main.size.width / xscale), round(main.size.height / yscale)):
+        px, py = primary[:2]
+        left = main.origin.x
+        top = main.origin.y + main.size.height
+    elif by_area:
+        px = min(area[0] for area in by_area)
+        py = min(area[1] for area in by_area)
+        left = min(v.origin.x for v in visible)
+        top = max(v.origin.y + v.size.height for v in visible)
+    else:
+        px = py = 0
+        left = min(s.frame().origin.x for s in screens)
+        top = max(s.frame().origin.y + s.frame().size.height for s in screens)
 
     def rect(frame) -> tuple[int, int, int, int]:
         return (px + round((frame.origin.x - left) / xscale),
@@ -520,11 +533,10 @@ def get_monitors_info(xscale: float = 1.0, yscale: float = 1.0) -> dict[int, Any
 
     # GDK can reorder its monitor array on removal. Match the remaining
     # refresh rate / density metadata by live workarea, never by index.
-    by_area = {m["workarea"]: m for m in gtk_info.values()}
     monitors_info = {}
     for i, screen in enumerate(screens):
         adid = int(screen.deviceDescription()["NSScreenNumber"])
-        area = rect(screen.visibleFrame())
+        area = rect(visible[i])
         minfo = dict(by_area.get(area, {}))
         minfo.update(primary=i == 0, geometry=rect(screen.frame()), workarea=area)
         monitors_info[i] = minfo

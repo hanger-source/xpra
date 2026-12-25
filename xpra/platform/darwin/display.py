@@ -1,9 +1,11 @@
-# Modified by hanger-source on 2026-12-23 for Linux App on HL.
+# Modified by hanger-source on 2026-12-25 for Linux App on HL.
 # This file is part of Xpra.
 # Copyright (C) 2026 Antoine Martin <antoine@xpra.org>
 # Xpra is released under the terms of the GNU GPL v2, or, at your option, any
 # later version. See the file COPYING for details.
 
+from AppKit import NSApplicationDidChangeScreenParametersNotification, NSApplicationDidBecomeActiveNotification
+from Foundation import NSObject, NSNotificationCenter
 from Quartz.CoreGraphics import CGDisplayRegisterReconfigurationCallback, CGDisplayRemoveReconfigurationCallback
 from Quartz import kCGDisplayBeginConfigurationFlag, kCGDisplaySetModeFlag
 
@@ -11,6 +13,16 @@ from xpra.log import Logger
 from xpra.util.env import envbool
 
 log = Logger("osx", "events")
+
+
+class ScreenObserver(NSObject):
+    def screensChanged_(self, notification) -> None:
+        if notification.name() == NSApplicationDidBecomeActiveNotification:
+            # The previous Space may have suspended layout updates without
+            # delivering the matching resume when a monitor disappeared.
+            self.display.resume_screen_size_change(notification)
+        else:
+            self.display.screen_size_changed()
 
 
 class DarwinDisplayReconfigWatcher:
@@ -21,13 +33,26 @@ class DarwinDisplayReconfigWatcher:
 
     def __init__(self, display_client):
         self.display = display_client
+        self.observer = None
 
     def setup(self) -> None:
+        # CoreGraphics can finish before AppKit updates NSScreen, or while
+        # the app is suspended. Reconcile on the main loop once the desktop
+        # is available, also when returning to an app left in the background.
+        self.observer = ScreenObserver.alloc().init()
+        self.observer.display = self.display
+        center = NSNotificationCenter.defaultCenter()
+        for name in (NSApplicationDidChangeScreenParametersNotification, NSApplicationDidBecomeActiveNotification):
+            center.addObserver_selector_name_object_(self.observer, b"screensChanged:", name, None)
         r = CGDisplayRegisterReconfigurationCallback(self.cg_display_change, self)
         if r != 0:
             log.warn("Warning: failed to register display reconfiguration callback")
 
     def cleanup(self) -> None:
+        if self.observer:
+            NSNotificationCenter.defaultCenter().removeObserver_(self.observer)
+            self.observer.display = None
+            self.observer = None
         try:
             r = CGDisplayRemoveReconfigurationCallback(self.cg_display_change, self)
         except ValueError as e:

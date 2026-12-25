@@ -1,4 +1,4 @@
-# Modified by hanger-source on 2026-12-24 for Linux App on HL.
+# Modified by hanger-source on 2026-12-25 for Linux App on HL.
 # This file is part of Xpra.
 # Copyright (C) 2010 Antoine Martin <antoine@xpra.org>
 # Xpra is released under the terms of the GNU GPL v2, or, at your option, any
@@ -147,9 +147,9 @@ class DisplayClient(StubClientSubsystem):
 
     def resume_screen_size_change(self, _screen) -> bool:
         self.screen_size_change_suspended = False
-        if self.screen_size_change_counter > 0:
-            # we had some screen size change events whilst suspended,
-            # so fire it now that we have resumed:
+        if OSX or self.screen_size_change_counter > 0:
+            # A Mac may wake on a different dock without seeing any of the
+            # intervening screen callbacks. Re-read the desktop on resume.
             self.screen_size_change_counter = 0
             self.cancel_screen_size_change_timer()
             self.schedule_screen_size_change_timer()
@@ -469,6 +469,13 @@ class DisplayClient(StubClientSubsystem):
                 monitor["height-mm"] = round(height * 25.4 / self.cy(self.dpi))
         return monitors
 
+    def get_monitor_workareas(self) -> list[tuple[bool, tuple[int, int, int, int]]]:
+        """Return the advertised desktop's work areas in client coordinates."""
+        if not self._last_screen_settings:
+            return []
+        monitors = self._last_screen_settings[10]
+        return [(m["primary"], self.srect(*m["workarea"])) for m in monitors.values()]
+
     def get_monitor_relative_position(self, position: Sequence[int]) -> tuple[int, int, int] | None:
         if len(position) < 2:
             return None
@@ -638,7 +645,7 @@ class DisplayClient(StubClientSubsystem):
         # some properties (like _NET_WORKAREA for X11 clients, via `X11DisplayPropsWatcher`) may
         # trigger multiple calls to screen_size_changed, delayed by some amount
         # (sometimes up to 1s..)
-        delay = 1000
+        delay = 200 if OSX else 1000
         self.screen_size_change_timer = self.timeout_add(delay, self.do_process_screen_size_change)
 
     def cancel_screen_size_change_timer(self):
@@ -649,7 +656,7 @@ class DisplayClient(StubClientSubsystem):
     def do_process_screen_size_change(self) -> None:
         self.screen_size_change_timer = 0
         changed = self.update_screen_size()
-        if OSX:
+        if OSX and changed:
             # Reconnects can leave the same desktop size but a new origin.
             for window in self.get_windows():
                 if not window.is_tray():

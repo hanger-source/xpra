@@ -272,6 +272,7 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
         self.remove_pointer_overlay_timer: int = 0
         self.show_pointer_overlay_timer: int = 0
         self.moveresize_timer: int = 0
+        self._layout_pending = False
         self.moveresize_polling_timer: int = 0
         # the buttons whose release we must not forward, because their press ended a moveresize:
         self.moveresize_swallow: set[int] = set()
@@ -1249,6 +1250,9 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
         # flush any pending resize so the final size is applied
         if self.moveresize_data:
             self.do_moveresize()
+        if self._layout_pending:
+            self._layout_pending = False
+            self.ensure_visible(layout_changed=True)
 
     def initiate_pointer_moveresize(self, direction: int, button: int = 0) -> None:
         """
@@ -1414,11 +1418,8 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
         if MOVERESIZE_X11 and HAS_X11_BINDINGS:
             self.initiate_moveresize_x11(x, y, direction, button, source_indication)
         elif direction == MoveResize.CANCEL:
-            self.moveresize_event = ()
             self.moveresize_data = ()
-            self.cancel_moveresize_timer()
-            self.cancel_moveresize_polling()
-            self.cancel_moveresize_cursor()
+            self.end_moveresize()
         elif OSX and direction == MoveResize.MOVE and button == 1:
             # GdkQuartzNSWindow.trackManualMove clamps y to the menu bar
             # of NSScreen.mainScreen, even while crossing to a higher screen.
@@ -1537,31 +1538,44 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
         # A single desktop bounding box also contains gaps between screens.
         if self.is_OR() or self._fullscreen or self._maximized:
             return x, y
-        display = self.get_display()
+        if OSX:
+            # Use the very same workareas and origin sent to X11. GdkDisplay
+            # can retain a removed monitor or omit the newly connected one.
+            areas = self.get_subsystem("display").get_monitor_workareas()
+        else:
+            display = self.get_display()
+            areas = []
+            for i in range(display.get_n_monitors()):
+                monitor = display.get_monitor(i)
+                r = monitor.get_workarea()
+                areas.append((monitor.is_primary(), (r.x, r.y, r.width, r.height)))
         top = self.get_window_frame_size()[2] if self.get_decorated() else 0
-        best, most = None, 0
-        for i in range(display.get_n_monitors()):
-            r = display.get_monitor(i).get_workarea()
-            across = min(x + w, r.x + r.width) - max(x, r.x)
-            down = min(y - top + min(32, h), r.y + r.height) - max(y - top, r.y)
+        primary = best = None
+        most = 0
+        for is_primary, area in areas:
+            if is_primary:
+                primary = area
+            ax, ay, aw, ah = area
+            across = min(x + w, ax + aw) - max(x, ax)
+            down = min(y - top + min(32, h), ay + ah) - max(y - top, ay)
             if across >= min(w, 64) and down >= min(h, 16):
                 # Only fit a newly mapped window. A window already spanning
                 # two screens must stay put if its drag strip is reachable.
                 if not fit:
                     return x, y
-                overlap = across * (min(y + h, r.y + r.height) - max(y - top, r.y))
+                overlap = across * (min(y + h, ay + ah) - max(y - top, ay))
                 if overlap > most:
-                    best, most = r, overlap
+                    best, most = area, overlap
         if best:
-            nx = max(best.x, min(x, best.x + best.width - w))
-            ny = max(best.y + top, min(y, best.y + best.height - h))
+            ax, ay, aw, ah = best
+            nx = max(ax, min(x, ax + aw - w))
+            ny = max(ay + top, min(y, ay + ah - h))
             return nx, ny
-        primary = display.get_primary_monitor()
         if not primary:
             return x, y
-        area = primary.get_workarea()
-        nx = area.x + max(0, (area.width - w) // 2)
-        ny = area.y + top + max(0, (area.height - h - top) // 2)
+        ax, ay, aw, ah = primary
+        nx = ax + max(0, (aw - w) // 2)
+        ny = ay + top + max(0, (ah - h - top) // 2)
         geomlog("recovering inaccessible window %#x from %s to %s", self.wid, (x, y), (nx, ny))
         return nx, ny
 
@@ -1569,6 +1583,11 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
         if layout_changed:
             # A monitor removed by Quartz may still be held by this window.
             self._monitor = None
+            if self.moveresize_event:
+                # A title bar may cross a gap between staggered monitors.
+                # Rebase the final position after the last move is applied.
+                self._layout_pending = True
+                return
         if self.is_OR() or self._iconified or not self.get_mapped():
             return
         x, y, w, h = self.get_drawing_area_geometry()
@@ -2028,15 +2047,12 @@ class GTKClientWindowBase(ClientWindowBase, Gtk.Window):
         keyval = event.keyval
         keyname = Gdk.keyval_name(keyval) or ""
         if keyname in BREAK_MOVERESIZE:
-            # `gdk` handles the key itself for the drags it started,
-            # we only have to give the cursor back:
-            self.cancel_moveresize_cursor()
             if self.moveresize_event:
-                # cancel move resize if there is one:
-                self.moveresize_event = ()
-                self.cancel_moveresize_timer()
-                self.cancel_moveresize_polling()
+                self.moveresize_data = ()
+                self.end_moveresize()
                 return True
+            # GDK handles cancellation for the drags it started.
+            self.cancel_moveresize_cursor()
         # let the event propagate to the next handler
         return False
 
